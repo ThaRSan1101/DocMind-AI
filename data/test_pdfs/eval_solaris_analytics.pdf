@@ -1,0 +1,142 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 6 0 R 9 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1163 >>
+stream
+BT
+/F1 12 Tf
+50 750 Td
+(Solaris Analytics Engine - Data Ingestion) Tj
+0 -20 Td
+(Document Code: SOLARIS-502) Tj
+0 -16 Td
+(Solaris is a real-time customer telemetry, event processing, and demand forecasting engine.) Tj
+0 -16 Td
+(Streaming Backbone) Tj
+0 -16 Td
+(High-throughput event streams enter the platform through partitioned Apache Kafka 3.8 topics.) Tj
+0 -16 Td
+(Stateful stream enrichment, session windowing, and deduplication jobs execute on Apache Flink.) Tj
+0 -16 Td
+(Schema evolution is governed by a central Confluent Schema Registry enforcing backward compatibility.) Tj
+0 -16 Td
+(Dead-letter queues capture malformed payloads for automated replay after parser hotfixes.) Tj
+0 -16 Td
+(Analytical Storage) Tj
+0 -16 Td
+(Aggregated time-series metrics are stored in ClickHouse columnar tables for sub-second slicing.) Tj
+0 -16 Td
+(Raw immutable event archives are compacted and written in Apache Parquet format on object storage.) Tj
+0 -16 Td
+(Partition pruning and materialized rollups reduce daily scan volume by more than 80 percent.) Tj
+0 -16 Td
+(Primary backend APIs for Solaris are written in Python using FastAPI and async workers.) Tj
+0 -16 Td
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 8 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 1043 >>
+stream
+BT
+/F1 12 Tf
+50 750 Td
+(Solaris Analytics Engine - Machine Learning Models) Tj
+0 -20 Td
+(Forecasting and Anomaly Detection) Tj
+0 -16 Td
+(Production demand prediction models were trained using LightGBM and XGBoost gradient boosting.) Tj
+0 -16 Td
+(Experimental deep learning prototypes explored Temporal Fusion Transformers for multi-horizon curves.) Tj
+0 -16 Td
+(Low-latency feature serving at inference time uses Feast backed by Redis Enterprise clusters.) Tj
+0 -16 Td
+(Model lineage, hyperparameters, and evaluation metrics are tracked centrally with MLflow.) Tj
+0 -16 Td
+(Drift and Quality Monitoring) Tj
+0 -16 Td
+(Automated drift detectors compare live feature distributions against baseline windows using PSI.) Tj
+0 -16 Td
+(Shadow deployments evaluate candidate models against live traffic before promotion to production.) Tj
+0 -16 Td
+(Weekly retraining pipelines run via scheduled workflows when accuracy drops below 92%.) Tj
+0 -16 Td
+(Explainability summaries expose top SHAP feature attributions for enterprise analysts.) Tj
+0 -16 Td
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 10 0 R /Resources << /Font << /F1 11 0 R >> >> >>
+endobj
+10 0 obj
+<< /Length 1011 >>
+stream
+BT
+/F1 12 Tf
+50 750 Td
+(Solaris Analytics Engine - Governance and SLA) Tj
+0 -20 Td
+(Privacy and Retention Policy) Tj
+0 -16 Td
+(Personal identifiers are tokenized via deterministic HMAC-SHA256 hashing prior to persistence.) Tj
+0 -16 Td
+(ClickHouse retention policies automatically purge granular raw events after exactly 90 days.) Tj
+0 -16 Td
+(Data export requests trigger asynchronous GDPR erasure workflows across Parquet archives.) Tj
+0 -16 Td
+(Access policies mask sensitive billing attributes for non-privileged analyst roles.) Tj
+0 -16 Td
+(Performance and Uptime SLA) Tj
+0 -16 Td
+(Solaris guarantees a 99.9% monthly ingestion uptime SLA for enterprise streaming pipelines.) Tj
+0 -16 Td
+(Query p95 latency target for interactive executive dashboards is strictly under 250 milliseconds.) Tj
+0 -16 Td
+(Backpressure throttling activates gracefully if downstream storage lag exceeds 5 seconds.) Tj
+0 -16 Td
+(Customer success engineers provide quarterly capacity reviews for high-volume accounts.) Tj
+0 -16 Td
+ET
+endstream
+endobj
+11 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000133 00000 n 
+0000000259 00000 n 
+0000001474 00000 n 
+0000001544 00000 n 
+0000001670 00000 n 
+0000002765 00000 n 
+0000002835 00000 n 
+0000002963 00000 n 
+0000004027 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+4098
+%%EOF

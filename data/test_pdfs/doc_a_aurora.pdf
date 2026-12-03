@@ -1,0 +1,50 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 437 >>
+stream
+BT
+/F1 12 Tf
+50 750 Td
+(Project Aurora Specifications) Tj
+0 -20 Td
+(Unique Identifier: AURORA-729) Tj
+0 -16 Td
+(Project Aurora is an enterprise analytics platform.) Tj
+0 -16 Td
+(Aurora was built using the Django web framework.) Tj
+0 -16 Td
+(The primary database for Aurora is PostgreSQL.) Tj
+0 -16 Td
+(Authentication is handled via OAuth2 and Redis caching.) Tj
+0 -16 Td
+(Development lead for Aurora is Dr. Elena Rostova.) Tj
+0 -16 Td
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000735 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+805
+%%EOF

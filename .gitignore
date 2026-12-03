@@ -1,0 +1,58 @@
+# ── Python ──────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# ── Virtual environment ──────────────────────────
+.venv/
+venv/
+env/
+
+# ── Streamlit credentials (NEVER commit) ─────────
+.streamlit/secrets.toml
+
+# ── API keys / secrets ───────────────────────────
+.env
+*.env
+
+# ── PDF documents (may contain personal data) ────
+data/pdfs/*.pdf
+
+# ── Processed data ────────────────────────────────
+# Extracted document content and embeddings may contain PII — never commit
+data/processed/pages.json
+data/processed/chunks.json
+data/processed/semantic_index.json
+data/processed/*.json
+data/*.db
+data/*.db-wal
+data/*.db-shm
+*.sqlite*
+
+# ── IDE & editor ─────────────────────────────────
+.vscode/
+.idea/
+*.code-workspace
+*.swp
+*~
+
+# ── OS artefacts ─────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Testing / coverage ───────────────────────────
+.coverage
+htmlcov/
+.pytest_cache/
+
+# ── Build / dist ─────────────────────────────────
+*.egg-info/
+dist/
+build/
+# Environment variables and API credentials
+.env
+.env.*
+!.env.example

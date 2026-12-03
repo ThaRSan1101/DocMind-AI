@@ -1,0 +1,27 @@
+[client]
+toolbarMode = "viewer"
+
+[theme]
+base = "dark"
+primaryColor = "#8B5CF6"
+backgroundColor = "#0B0F19"
+secondaryBackgroundColor = "#131B2E"
+textColor = "#F8FAFC"
+borderColor = "#26324D"
+linkColor = "#A78BFA"
+font = "Plus Jakarta Sans:https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+baseRadius = "0.75rem"
+buttonRadius = "0.6rem"
+paddingTop = "1.4rem"
+paddingBottom = "2.5rem"
+
+[theme.sidebar]
+backgroundColor = "#131B2E"
+secondaryBackgroundColor = "#1A233A"
+textColor = "#F8FAFC"
+borderColor = "#1E283F"
+primaryColor = "#8B5CF6"
+linkColor = "#A78BFA"
+
+[server]
+headless = true

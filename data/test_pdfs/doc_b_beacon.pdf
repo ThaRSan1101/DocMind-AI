@@ -1,0 +1,50 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 447 >>
+stream
+BT
+/F1 12 Tf
+50 750 Td
+(Project Beacon Specifications) Tj
+0 -20 Td
+(Unique Identifier: BEACON-418) Tj
+0 -16 Td
+(Project Beacon is an IoT telemetry management system.) Tj
+0 -16 Td
+(Beacon was engineered using the Laravel web framework.) Tj
+0 -16 Td
+(The backend relational database for Beacon is MySQL.) Tj
+0 -16 Td
+(Telemetry processing in Beacon utilizes RabbitMQ queues.) Tj
+0 -16 Td
+(Development lead for Beacon is Marcus Vance.) Tj
+0 -16 Td
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000745 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+815
+%%EOF
