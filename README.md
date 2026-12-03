@@ -1,133 +1,111 @@
 # DocMind AI — Multi-PDF Hybrid RAG Assistant
 
+**Ask questions across multiple PDFs and get grounded answers with exact filename and page citations.**
+
+DocMind AI is a local-first Retrieval-Augmented Generation (RAG) application built with Python, Streamlit, Google Gemini, Qdrant Cloud, custom BM25 + Reciprocal Rank Fusion, and SQLite. It turns a folder of PDFs into a searchable knowledge base and keeps the conversation history between sessions.
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Dark%20Mode-FF4B4B?logo=streamlit&logoColor=white)
+![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4?logo=google&logoColor=white)
+![Qdrant](https://img.shields.io/badge/Qdrant-Cloud-DC244C)
+![Tests](https://img.shields.io/badge/tests-90%2F90%20passing-2ea44f)
+
+---
+
 ## 1. Project Overview
 
-**DocMind AI** is a Multi-PDF Document Question-Answering (RAG) web application built with **Python**, **Streamlit**, **Google Gemini**, **Qdrant Cloud**, custom **BM25 + Reciprocal Rank Fusion (RRF)**, and **SQLite**. Users can upload one or multiple PDFs, ask natural-language questions scoped to a single PDF or across all uploaded documents, receive grounded answers with exact filename and page citations, and resume saved conversations across browser refreshes and application restarts.
+Most people search PDFs by opening files and skimming pages. DocMind AI solves that: upload one or many documents, ask a normal question, and receive a short answer written only from the retrieved passages — with the source filename and page number attached.
+
+The app supports two modes:
+
+- **Document focus** — ask questions about one specific PDF.
+- **All documents** — ask across the whole library, compare documents, or request a summary.
+
+Unlike a simple keyword search, DocMind AI combines exact word matching with semantic vector search, then merges both result lists so relevant passages are not missed when the wording of the question differs from the document.
 
 ---
 
-## 2. Main Features
+## 2. Key Features
 
-- **Multi-PDF Upload & Deduplication**: Upload single or multiple PDFs from the **Documents** page or directly via the `+` attachment button in the chat input. SHA-256 file hashing skips identical re-uploads and safely replaces modified PDFs that reuse a filename.
-- **Heading & Sentence-Aware Chunking**: Extracts text page-by-page using `pypdf` and splits into overlapping windows (150 words, 30-word overlap) while respecting section headings and sentence boundaries.
-- **Hybrid Retrieval (BM25 + Qdrant Cloud + RRF)**: Combines a custom pure-Python BM25 lexical ranker with 768-dimensional Gemini dense vector search on Qdrant Cloud using Reciprocal Rank Fusion (`k=60`).
-- **Single-PDF Focus & All-Documents Comparison**: Focus retrieval strictly on one document (enforced on both BM25 and Qdrant via server-side `keyword` payload filtering) or query across all ready documents, with expanded multi-document coverage for summaries and comparisons.
-- **Strictly Grounded Gemini Generation**: Uses `gemini-3.5-flash-lite` (with bounded `429`/`503` retries and model fallback) at temperature `0.1`, returning `[SOURCE X]` citations or an explicit no-answer message (`I couldn't find that information in the uploaded documents.`) when evidence is missing.
-- **Persistent SQLite History & State**: Stores document indexing status (`Ready`, `BM25 only`, `Processing`, `Failed`), conversations, messages, citations, active document scope, and `Top-K` depth in local SQLite (`data/docmind.db`), surviving browser refreshes and server restarts.
-- **Permanent Dark Mode UI**: High-contrast Dark Mode Only Streamlit interface with a **Copy answer** popover, visible BM25-only fallback notices, and on-demand live connection verification in **Settings**.
+- **Multi-PDF upload** — add several PDFs at once from the Documents page or the `+` button in the chat input. Duplicate uploads are skipped using SHA-256 hashing, and a changed file with the same name safely replaces the old index.
+- **Document-specific questions** — focus on a single PDF and keep retrieval strictly inside that document.
+- **All-document comparison** — clear the focus to search every ready document, with extra coverage for summaries and cross-document questions.
+- **Hybrid retrieval** — custom pure-Python BM25 keyword search plus 768-dimensional Gemini embeddings stored in Qdrant Cloud, merged with Reciprocal Rank Fusion (`k=60`).
+- **Grounded Gemini answers** — responses are generated from retrieved context only and include `[SOURCE X]` citations. When the answer is not in the documents, the app says so instead of guessing.
+- **Persistent chat history** — SQLite stores documents, conversations, messages, citations, and the active scope, so chats survive page refreshes and app restarts.
+- **Dark Mode interface** — a single-page Streamlit UI with Focus, Documents, Chat History, Settings, a Copy answer action, and on-demand live service verification.
 
 ---
 
-## 3. Technology Stack
+## 3. Technology Stack & Architecture
 
 | Layer | Technology |
-|-------|------------|
-| Language | Python 3.10+ (verified on Python 3.14) |
-| Frontend | Streamlit `>=1.67.0` (Dark Mode Only) |
-| PDF Extraction | `pypdf >=7.1.1` |
-| Chunking | Custom heading/sentence-aware sliding window (`150` words / `30`-word overlap) |
-| Embeddings | Google Gemini `gemini-embedding-001` (`768`-dim, raw REST via `urllib`) |
-| Vector Database | Qdrant Cloud (`768`-dim Cosine, `source` keyword payload index, raw REST via `urllib`) |
-| Lexical Search | Custom pure-Python BM25 (`k1=1.5`, `b=0.75`) |
-| Fusion | Custom Reciprocal Rank Fusion (`k=60`) + near-duplicate suppression |
-| Answer Generation | Google Gemini `gemini-3.5-flash-lite` (`temperature=0.1`, bounded retries & fallback) |
-| Persistence | Local SQLite (`data/docmind.db`) + synced local JSON (`chunks.json`, `semantic_index.json`) |
-| Testing | Python `unittest` + Streamlit `AppTest` (`90` automated tests) |
+|---|---|
+| Language | Python 3.10+ |
+| Frontend | Streamlit (Dark Mode only) |
+| PDF extraction | `pypdf` |
+| Chunking | Custom heading/sentence-aware sliding window (150 words, 30-word overlap) |
+| Embeddings | Google Gemini `gemini-embedding-001` (768-dim, raw REST) |
+| Vector store | Qdrant Cloud (Cosine distance, `source` payload filter) |
+| Keyword search | Custom pure-Python BM25 (`k1=1.5`, `b=0.75`) |
+| Fusion | Custom Reciprocal Rank Fusion (`k=60`) |
+| Answer generation | Google Gemini `gemini-3.5-flash-lite` (temperature `0.1`, fallback chain) |
+| Persistence | Local SQLite (`data/docmind.db`) + synced local JSON indexes |
 
----
-
-## 4. Architecture Diagram
+### How a question is answered
 
 ```
-                        ┌────────────────────────────┐
-                        │     Uploaded PDF(s)        │
-                        └─────────────┬──────────────┘
-                                      │ pypdf (page-by-page)
-                        ┌─────────────▼──────────────┐
-                        │ Heading & Sentence-Aware   │
-                        │ Chunking (150w / 30w)      │
-                        └──────┬──────────────┬──────┘
-                               │              │
-               ┌───────────────▼──┐        ┌──▼───────────────────────┐
-               │ SQLite Metadata  │        │ Gemini gemini-embedding- │
-               │ & Chunks Store   │        │ 001 (768-dim REST API)   │
-               └───────┬──────────┘        └──────────┬───────────────┘
-                       │                              │
-                       │                   ┌──────────▼───────────────┐
-                       │                   │ Qdrant Cloud Collection  │
-                       │                   │ (source keyword index)   │
-                       │                   └──────────┬───────────────┘
-                       │                              │
-            User Query ┴──────────────────────────────┴──► Scoped Retrieval
-                       │                              │
-               ┌───────▼──────────┐        ┌──────────▼───────────────┐
-               │ Custom BM25      │        │ Qdrant Cosine Similarity │
-               │ (k1=1.5, b=0.75) │        │ (768-dim filtered search)│
-               └───────┬──────────┘        └──────────┬───────────────┘
-                       └──────────────┬───────────────┘
-                                      ▼
-                       ┌──────────────────────────────┐
-                       │ Reciprocal Rank Fusion (k=60)│
-                       │ + Multi-Doc Broad Coverage   │
-                       └──────────────┬───────────────┘
-                                      ▼
-                       ┌──────────────────────────────┐
-                       │ Grounded Prompt [SOURCE X]   │
-                       │ Gemini Generation (temp=0.1) │
-                       └──────────────┬───────────────┘
-                                      ▼
-                       ┌──────────────────────────────┐
-                       │ Answer + Page Citations +    │
-                       │ SQLite Chat History Save     │
-                       └──────────────────────────────┘
+Uploaded PDF(s)
+      │
+      ▼
+pypdf text extraction  →  chunking (150 words / 30-word overlap)
+      │
+      ├──► Gemini embeddings (768-dim) ──► Qdrant Cloud (vectors + metadata)
+      │
+      ▼
+SQLite (documents, conversations, messages, app state)
+      │
+User question
+      │
+      ├──► BM25 keyword ranking ────────┐
+      │                                 ├──► RRF fusion (k=60) ──► Gemini answer
+      └──► Qdrant semantic search ──────┘                          + page citations
+```
+
+Each answer is built from the top-ranked chunks only. The prompt labels every passage as `[SOURCE N]` with its filename and page number, and the model is instructed to cite those labels or refuse to answer.
+
+For a deeper walkthrough of the pipeline, see [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md).
+
+### Repository layout
+
+```
+DocMind-AI/
+├── app.py                     # Streamlit UI and RAG orchestration
+├── src/                       # chunking, BM25/RRF, Gemini, Qdrant, SQLite
+├── tests/                     # 90 unit, resilience, persistence and AppTest tests
+├── data/test_pdfs/            # non-sensitive synthetic sample PDFs
+├── docs/screenshots/          # README screenshots
+├── docs/PROJECT_GUIDE.md      # detailed architecture and implementation guide
+├── .streamlit/config.toml     # Dark Mode theme
+├── .streamlit/secrets.toml.example
+├── requirements.txt
+└── README.md
 ```
 
 ---
 
-## 5. PDF Upload and Indexing Workflow
+## 4. Installation & Setup
 
-1. **Duplicate / Replacement Check**: Computes SHA-256 of uploaded PDF bytes. Identical re-uploads are skipped; modified content under an existing filename replaces old chunks, embeddings, and Qdrant points (`prune_source_except`).
-2. **State Tracking**: Records `processing` in SQLite `documents` (`src/db.py`).
-3. **Extraction & Chunking**: Extracts non-empty pages via `pypdf` and builds chunks with `{chunk_id, source, page, chunk_index, text, word_count, file_hash, document_id}`.
-4. **Vector Embedding & Upsert**: Generates 768-dim vectors (`RETRIEVAL_DOCUMENT`), ensures the Qdrant collection and `source` `keyword` payload index exist, upserts deterministic UUID5 points in batches of 20, and updates `semantic_index.json` and `chunks.json`.
-5. **Final Status**: Marks the document `ready` only after all steps succeed (or `bm25_only` if credentials are missing; `failed` with `error_reason` on error, leaving existing ready documents intact).
+### Prerequisites
 
----
+- Python 3.10 or newer
+- A Google Gemini API key with embedding and generation access
+- A Qdrant Cloud cluster and API key (the collection is created automatically on first upload)
 
-## 6. Hybrid Retrieval Explanation
-
-- **BM25 (`src/hybrid_search.py::bm25_ranked`)**: Tokenizes with `re.findall(r"\w+", text.casefold())` and ranks exact term matches with IDF weighting (`k1=1.5`, `b=0.75`). Works completely offline as a fallback if Qdrant is unavailable.
-- **Dense Semantic Search (`src/qdrant_store.py::search_ranked`)**: Embeds the query with `taskType="RETRIEVAL_QUERY"` and queries Qdrant Cloud with a server-side `source` filter (single document or active local document list).
-- **Reciprocal Rank Fusion (`rrf_fuse`)**: Scores each candidate as $\sum \frac{1}{60 + \text{rank}}$ across BM25 and Qdrant rank lists, deduplicates near-identical chunks, and expands coverage across every document in scope for summary or cross-document comparison queries.
-
----
-
-## 7. Gemini Answer-Generation Workflow
-
-`src/rag_answer.py` formats retrieved chunks inside `[SOURCE N] ... [/SOURCE N]` blocks containing the PDF filename and page number, and sends them to Gemini (`temperature=0.1`, `maxOutputTokens=2048`).
-
-- **Resilience (`src/http_retry.py`)**: Bounded retries with exponential backoff and `Retry-After` handling on `429`/`503`; fast-fail (no retry) on `401`/`403`; automatic fallback across configured generation models on `404` or exhausted `429`/`503` (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-flash-lite-latest` → `gemini-3.5-flash` → `gemini-3.8-flash`).
-- **Hallucination Guardrail**: Instructs the model to rely strictly on provided context and respond exactly `"I couldn't find that information in the uploaded documents."` when evidence is absent (suppressing source pills on no-answer responses).
-
----
-
-## 8. SQLite Persistence
-
-`src/db.py` manages local persistence in `data/docmind.db` (ignored by Git):
-
-- **`documents`**: `document_id` (UUID5), `original_filename`, `file_hash`, `storage_ref`, `page_count`, `chunk_count`, `indexing_status`, `error_reason`, timestamps.
-- **`conversations`**: `conversation_id`, `title`, `scope_type` (`single_document` or `all_documents`), `document_id`, `document_name`, timestamps.
-- **`messages`**: `message_id`, `conversation_id` (FK), `seq`, `role`, `content`, `sources_json`, `note`, timestamp.
-- **`app_state`**: `active_conversation_id`, `active_doc`, `top_k`.
-
-Active conversations and document scopes sync with `?chat=<conversation_id>` and SQLite so chats survive both browser refresh and Streamlit restarts.
-
----
-
-## 9. Installation Instructions
+### Steps
 
 ```powershell
-git clone https://github.com/your-username/DocMind-AI.git
+git clone https://github.com/ThaRSan1101/DocMind-AI.git
 cd DocMind-AI
 
 python -m venv .venv
@@ -136,122 +114,81 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
----
-
-## 10. Secure Environment Configuration
-
-Create a `.env` file in the project root (never commit `.env` or `.streamlit/secrets.toml`; both are listed in `.gitignore`):
+Create a `.env` file in the project root:
 
 ```env
 GEMINI_API_KEY="your-gemini-api-key"
-QDRANT_URL="https://your-cluster-endpoint.cloud.qdrant.io"
+QDRANT_URL="https://your-cluster.cloud.qdrant.io"
 QDRANT_API_KEY="your-qdrant-api-key"
 QDRANT_COLLECTION="docmind_chunks_768_v1"
 GEMINI_GENERATION_MODEL="gemini-3.5-flash-lite"
 ```
 
----
+`.env` and `.streamlit/secrets.toml` are ignored by Git. A safe template is provided at `.streamlit/secrets.toml.example` if you prefer Streamlit secrets.
 
-## 11. Running the Application
+Run the app:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
 streamlit run app.py
 ```
 
-Open `http://localhost:8501` in your browser.
+Open `http://localhost:8501`, upload a text-based PDF from **Documents**, then ask a question from the chat screen. Use **Settings → Verify live connections** to confirm Gemini and Qdrant access.
 
----
-
-## 12. Testing and Evaluation Results
-
-### Automated Test Suite (Offline / Mocked + `AppTest`)
+Run the test suite:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-- **Result:** **90/90 tests passing** across retrieval math, `.env` loading, three-store sync, HTTP `403`/`404`/`429`/`503` resilience, Qdrant payload indexing & source filtering, chunking, SQLite persistence, chat refresh/restart restoration, and Streamlit `AppTest` UI integration.
-
-### Retrieval Evaluation (`src/evaluate_retrieval.py`)
-
-Evaluated on **14 ground-truth factual and paraphrased queries** across **4 non-sensitive synthetic PDFs** (`14` chunks, `--dataset test_pdfs`, live `gemini-embedding-001` vectors):
-
-| Retriever | Queries | Recall@1 | Recall@3 | MRR | Avg Retrieval Latency |
-|-----------|---------|----------|----------|-----|-----------------------|
-| BM25 (Keyword, offline) | 14 | 0.8571 | 0.8571 | 0.8571 | 0.89 ms |
-| Semantic (Dense, pre-embedded vectors) | 14 | 0.9286 | 1.0000 | 0.9524 | 2.69 ms |
-| Hybrid RRF (BM25 + Dense, `k=60`) | 14 | 0.8571 | 0.9286 | 0.9071 | 3.45 ms |
-
-Evaluated on the **3-PDF multi-document local corpus** (`78` chunks, `--dataset sample`, 5 `sample.pdf` queries, cached `semantic_index.json` + live Gemini query embeddings):
-
-| Retriever | Queries | Recall@1 | Recall@3 | MRR | Avg Latency (incl. live query embed) |
-|-----------|---------|----------|----------|-----|--------------------------------------|
-| BM25 (Keyword) | 5 | 0.2000 | 0.2000 | 0.2800 | 9.58 ms |
-| Semantic (Dense) | 5 | 0.2000 | 0.6000 | 0.4067 | 755.90 ms |
-| Hybrid RRF (BM25 + Dense) | 5 | 0.6000 | 0.6000 | 0.6000 | 782.69 ms |
-
-### Live Cloud Verification
-
-- **Gemini Embeddings (`gemini-embedding-001`)**: Verified live `200 OK` returning `768`-dim vectors.
-- **Gemini Generation (`gemini-3.5-flash-lite`)**: Verified live `200 OK` grounded responses with `[SOURCE X]` citations and exact `NO_ANSWER` refusal on ungrounded questions.
-- **Qdrant Cloud (`docmind_chunks_768_v1`)**: Verified live `200 OK`, `768`-dim Cosine, `source` `keyword` payload index active, and scoped Hybrid Qdrant + BM25 + RRF queries succeeding.
-
 ---
 
-## 13. Known Limitations
+## 5. Application Screenshots
 
-- **Text-Based PDFs Only**: Uses `pypdf`; scanned image-only PDFs without an OCR text layer return a polite empty-text error.
-- **Local Single-User Persistence**: SQLite (`data/docmind.db`) is designed for local single-user portfolio/MVP usage without multi-user authentication.
-- **Top-K Window Budget**: Very large multi-document summaries retrieve up to `max(6, doc_count * 3)` representative chunks rather than feeding entire 100-page books into one prompt.
-
----
-
-## 14. Screenshots
-
-Captured in Dark Mode using non-sensitive synthetic test documents (`eval_nimbus_cloud.pdf` and `eval_solaris_analytics.pdf`):
-
-| Chat Home | Multi-PDF Comparison & Citations |
-|-----------|----------------------------------|
+| Chat home | Grounded answer with citations |
+|---|---|
 | ![Chat Home](docs/screenshots/01_chat_home.png) | ![Chat Answer & Citations](docs/screenshots/02_chat_qa_citations.png) |
 
-| Documents Manager | Settings & Service Status |
-|-------------------|---------------------------|
+| Documents manager | Settings and service status |
+|---|---|
 | ![Documents](docs/screenshots/03_documents.png) | ![Settings](docs/screenshots/04_settings.png) |
 
 ---
 
-## Project Structure
+## 6. Testing & Evaluation
 
+### Automated tests
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
-DocMind-AI/
-├── .streamlit/
-│   ├── config.toml                       # Dark Mode theme & viewer toolbar config
-│   └── secrets.toml.example              # Safe template for Streamlit secrets
-├── data/
-│   └── test_pdfs/                        # Non-sensitive synthetic test PDFs
-├── docs/
-│   ├── screenshots/                      # Dark Mode UI screenshots
-│   ├── DEMO_AND_PORTFOLIO.md             # 60–90s demo script & CV description
-│   ├── PROJECT_GUIDE.md                  # Beginner-friendly architecture guide
-│   └── ROADMAP.md                        # Verified development roadmap
-├── src/
-│   ├── env_config.py                     # Shared .env credential loader
-│   ├── http_retry.py                     # Bounded 429/503 HTTP retry helper
-│   ├── db.py                             # SQLite persistence (docs, chats, messages)
-│   ├── inspect_pdf.py                    # PDF diagnostics utility
-│   ├── prepare_pages.py                  # Batch PDF page text extractor
-│   ├── chunk_pages.py                    # Heading/sentence-aware 150w/30w chunker
-│   ├── vector_math.py                    # Cosine similarity helper
-│   ├── semantic_search.py                # Gemini embeddings client & local index sync
-│   ├── qdrant_store.py                   # Qdrant REST client, payload index & search
-│   ├── hybrid_search.py                  # Custom BM25, RRF fusion & broad coverage
-│   ├── evaluate_retrieval.py             # Recall@1, Recall@3, MRR & latency benchmark
-│   ├── generate_test_pdfs.py             # Synthetic test PDF generator
-│   └── rag_answer.py                     # Grounded prompt & Gemini generation
-├── tests/                                # 90 automated unit, persistence & AppTest tests
-├── app.py                                # Streamlit Dark Mode application
-├── requirements.txt                      # Python dependencies
-├── AGENTS.md                             # Development conventions & rules
-└── README.md                             # Project documentation
-```
+
+**Result: 90/90 tests passing.** The suite covers chunking, BM25 and RRF ranking, three-store index consistency, `.env` loading, HTTP `403`/`404`/`429`/`503` handling, Qdrant payload filtering, SQLite persistence, and Streamlit `AppTest` UI flows. Most tests are offline or mocked; live Gemini and Qdrant access is verified separately through the app's **Verify live connections** action.
+
+### Retrieval evaluation
+
+Measured with the included benchmark script (`src/evaluate_retrieval.py`) on synthetic, non-sensitive PDFs:
+
+| Benchmark | Retriever | Recall@3 | MRR |
+|---|---|---|---|
+| 14 queries | BM25 (keyword) | 0.8571 | 0.8571 |
+| 14 queries | Semantic (Gemini embeddings) | **1.0000** | **0.9524** |
+| 14 queries | Hybrid RRF | 0.9286 | 0.9071 |
+| 5 queries, multi-document | BM25 (keyword) | 0.2000 | 0.2800 |
+| 5 queries, multi-document | Semantic (Gemini embeddings) | 0.6000 | 0.4067 |
+| 5 queries, multi-document | Hybrid RRF | **0.6000** | **0.6000** |
+
+These are small benchmarks, so the results should not be read as a general claim. On the 14-query synthetic set, dense semantic retrieval ranked highest; on the multi-document set, hybrid RRF produced the best overall ranking. The project keeps both retrievers because their strengths differ — BM25 handles exact terms and works offline, while semantic search handles paraphrased questions.
+
+---
+
+## 7. Limitations
+
+- **Text-based PDFs only** — extraction uses `pypdf`. Scanned image-only PDFs without an OCR text layer are not supported.
+- **Local single-user persistence** — SQLite is designed for local portfolio and single-user use; there is no authentication or multi-user isolation.
+- **Bounded retrieval context** — summaries and comparisons use a limited number of representative chunks instead of sending entire books to the model.
+- **Cloud dependency** — embeddings, vector storage, and answer generation require working Gemini and Qdrant Cloud credentials, and are subject to provider rate limits.
+- **Local only** — the project is not deployed to a public cloud host, and Study Mode is not implemented.
+
+---
+
+Detailed design notes, SQLite schema, indexing workflow, and retrieval internals live in [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md).

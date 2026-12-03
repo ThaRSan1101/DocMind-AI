@@ -43,6 +43,13 @@ data/*.db-shm
 Thumbs.db
 desktop.ini
 
+# ── Internal agent & development notes (local only) ──
+# Kept on disk for local workflows, not published to GitHub.
+AGENTS.md
+.opencode/
+docs/ROADMAP.md
+docs/DEMO_AND_PORTFOLIO.md
+
 # ── Testing / coverage ───────────────────────────
 .coverage
 htmlcov/
