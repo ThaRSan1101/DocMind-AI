@@ -36,19 +36,6 @@ def make_chunk(chunk_id, source, text):
     }
 
 
-class _StatusStub:
-    """Minimal stand-in for the Streamlit status placeholder."""
-
-    def info(self, *args, **kwargs):
-        return None
-
-    def progress(self, *args, **kwargs):
-        return self
-
-    def empty(self):
-        return None
-
-
 class IndexConsistencyTests(unittest.TestCase):
 
     def setUp(self):
@@ -166,8 +153,8 @@ class IndexConsistencyTests(unittest.TestCase):
              patch.object(app, "embed_chunks", side_effect=fake_embed), \
              patch.object(app, "upload_to_qdrant", return_value=1), \
              patch("qdrant_store.prune_source_except") as prune:
-            first_chunks, first_err = app.run_pdf_pipeline(aurora, "same.pdf", _StatusStub())
-            second_chunks, second_err = app.run_pdf_pipeline(beacon, "same.pdf", _StatusStub())
+            first_chunks, first_err = app.run_pdf_pipeline(aurora, "same.pdf", None)
+            second_chunks, second_err = app.run_pdf_pipeline(beacon, "same.pdf", None)
 
         self.assertIsNone(first_err)
         self.assertIsNone(second_err)

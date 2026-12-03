@@ -22,17 +22,6 @@ import hybrid_search
 import semantic_search
 
 
-class _StatusStub:
-    def info(self, *args, **kwargs):
-        return None
-
-    def progress(self, *args, **kwargs):
-        return self
-
-    def empty(self):
-        return None
-
-
 class SQLitePersistenceTests(unittest.TestCase):
 
     def setUp(self):
@@ -177,14 +166,14 @@ class MultiPDFIsolationAndFailureRecoveryTests(unittest.TestCase):
              patch.object(app, "embed_chunks", side_effect=lambda c, cb=None: [(x, [0.1] * 768) for x in c]), \
              patch.object(app, "upload_to_qdrant", return_value=1), \
              patch("qdrant_store.prune_source_except"):
-            _, err1 = app.run_pdf_pipeline(aurora, "aurora.pdf", _StatusStub())
+            _, err1 = app.run_pdf_pipeline(aurora, "aurora.pdf", None)
         self.assertIsNone(err1)
         self.assertEqual(db.get_document_by_filename("aurora.pdf")["indexing_status"], "ready")
 
         # Second upload fails at embedding -> marked failed, aurora remains ready.
         with patch.object(app, "check_credentials", return_value=[]), \
              patch.object(app, "embed_chunks", side_effect=RuntimeError("Gemini 429")):
-            _, err2 = app.run_pdf_pipeline(beacon, "beacon_embed_fail.pdf", _StatusStub())
+            _, err2 = app.run_pdf_pipeline(beacon, "beacon_embed_fail.pdf", None)
         self.assertIn("Gemini 429", err2)
         self.assertEqual(db.get_document_by_filename("beacon_embed_fail.pdf")["indexing_status"], "failed")
         self.assertEqual(db.get_document_by_filename("aurora.pdf")["indexing_status"], "ready")
@@ -193,7 +182,7 @@ class MultiPDFIsolationAndFailureRecoveryTests(unittest.TestCase):
         with patch.object(app, "check_credentials", return_value=[]), \
              patch.object(app, "embed_chunks", side_effect=lambda c, cb=None: [(x, [0.1] * 768) for x in c]), \
              patch.object(app, "upload_to_qdrant", side_effect=RuntimeError("Qdrant 503")):
-            _, err3 = app.run_pdf_pipeline(beacon, "beacon_qdrant_fail.pdf", _StatusStub())
+            _, err3 = app.run_pdf_pipeline(beacon, "beacon_qdrant_fail.pdf", None)
         self.assertIn("Qdrant 503", err3)
         self.assertEqual(db.get_document_by_filename("beacon_qdrant_fail.pdf")["indexing_status"], "failed")
         saved = json.loads(self.chunks_file.read_text(encoding="utf-8"))

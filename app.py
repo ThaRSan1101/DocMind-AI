@@ -10,6 +10,7 @@ import hashlib
 import html
 import io
 import json
+import logging
 import os
 import sys
 import uuid
@@ -100,6 +101,35 @@ st.set_page_config(
 
 
 DEFAULT_TOP_K = 3
+SIDEBAR_DOC_LIMIT = 3
+
+# Shared by the welcome cards and the compact "Ideas" panel near the chat input.
+CHAT_SUGGESTIONS = (
+    (
+        "Summarize document",
+        "Get the main points",
+        "Give me a summary of the key points in the uploaded documents.",
+        ":material/summarize:",
+    ),
+    (
+        "Compare PDFs",
+        "Find similarities",
+        "Compare information across the uploaded documents.",
+        ":material/compare_arrows:",
+    ),
+    (
+        "Find information",
+        "Search for a specific detail",
+        "Find specific information mentioned in the documents.",
+        ":material/search:",
+    ),
+    (
+        "Key takeaways",
+        "The most important points",
+        "What are the most important takeaways from these documents?",
+        ":material/lightbulb:",
+    ),
+)
 
 # -----------------------------------------------------------------------------
 # 3. SESSION STATE & SQLITE HYDRATION
@@ -156,6 +186,16 @@ if "service_health" not in st.session_state:
 
 if "scope_notice" not in st.session_state:
     st.session_state.scope_notice = None
+
+# Upload UX: one compact progress slot, plus retryable failures keyed by filename.
+if "upload_in_progress" not in st.session_state:
+    st.session_state.upload_in_progress = False
+if "upload_failures" not in st.session_state:
+    st.session_state.upload_failures = {}
+
+# Sidebar document list expansion.
+if "sidebar_show_all_docs" not in st.session_state:
+    st.session_state.sidebar_show_all_docs = False
 
 
 # -----------------------------------------------------------------------------
@@ -408,6 +448,63 @@ def file_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_UPLOAD_LOGGER = None
+
+
+def get_upload_logger():
+    """Return the upload logger that keeps full technical details out of the chat UI.
+
+    Production runs write to ``data/logs/upload.log`` (ignored by Git). Tests use
+    a null handler so they never touch user data.
+    """
+    global _UPLOAD_LOGGER
+    if _UPLOAD_LOGGER is not None:
+        return _UPLOAD_LOGGER
+
+    logger = logging.getLogger("docmind.upload")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    try:
+        from env_config import running_under_test
+
+        under_test = running_under_test()
+    except Exception:
+        under_test = False
+
+    if under_test:
+        logger.addHandler(logging.NullHandler())
+    else:
+        try:
+            log_dir = Path(os.getenv("DOCMIND_LOG_DIR") or (ROOT / "data" / "logs"))
+            log_dir.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(log_dir / "upload.log", encoding="utf-8")
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+            )
+            logger.addHandler(handler)
+        except OSError:
+            logger.addHandler(logging.NullHandler())
+
+    _UPLOAD_LOGGER = logger
+    return logger
+
+
+def friendly_upload_error(error_text):
+    """Turn a technical pipeline error into one short, user-facing sentence."""
+    text = str(error_text or "")
+    lowered = text.lower()
+    if "no extractable text" in lowered or "empty or scanned" in lowered:
+        return "This PDF has no selectable text. Scanned image PDFs are not supported."
+    if "429" in text or "503" in text:
+        return "The AI service is temporarily busy. Please try again."
+    if "403" in text or "401" in text:
+        return "The AI service denied access. Check your API credentials."
+    if "qdrant" in lowered:
+        return "The vector database could not store this document."
+    return "The document could not be processed. See the upload log for details."
+
+
 # ---- Navigation helpers ------------------------------------------------------
 
 def start_new_chat():
@@ -634,7 +731,7 @@ def upload_to_qdrant(embedded_pairs):
     return len(points)
 
 
-def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
+def run_pdf_pipeline(pdf_bytes: bytes, filename: str, on_stage=None):
     """
     Full pipeline: extract -> chunk -> embed -> upload to Qdrant -> update local
     indexes (chunks.json, semantic_index.json) and SQLite metadata.
@@ -643,16 +740,24 @@ def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
     If a step fails, the failure is recorded in SQLite and existing ready
     documents remain intact.
 
+    ``on_stage`` is an optional callback that receives a short user-facing
+    stage label ("Reading PDF", "Preparing document", ...). Technical details
+    go to the upload log instead of the chat UI.
+
     Returns (new_chunks, error_string_or_None).
     """
-    logs = []
+    logger = get_upload_logger()
     page_count = 0
     chunk_count = 0
     file_hash = file_sha256(pdf_bytes)
 
-    def log(msg):
-        logs.append(msg)
-        status_placeholder.info("\n".join(logs))
+    def stage(label):
+        logger.info("%s | %s", filename, label)
+        if on_stage is not None:
+            try:
+                on_stage(label)
+            except Exception:
+                logger.exception("Upload stage callback failed for %s", filename)
 
     try:
         doc_row = upsert_document(
@@ -664,10 +769,11 @@ def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
         )
         doc_id = doc_row["document_id"]
 
-        log(f"📄 Extracting text from **{filename}**...")
+        stage("Reading PDF")
         pages = extract_pages_from_bytes(pdf_bytes, filename)
         if not pages:
             err_msg = f"No extractable text found in {filename} (empty or scanned)."
+            logger.warning("%s | %s", filename, err_msg)
             upsert_document(
                 filename,
                 file_hash=file_hash,
@@ -678,15 +784,16 @@ def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
             )
             return None, err_msg
         page_count = len(pages)
-        log(f"✅ Extracted {page_count} page(s).")
+        logger.info("%s | extracted %d page(s)", filename, page_count)
 
-        log("✂️ Chunking text (150w / 30w overlap)...")
+        stage("Preparing document")
         new_chunks = chunk_pages(pages, file_hash=file_hash, document_id=doc_id)
         chunk_count = len(new_chunks)
-        log(f"✅ Created {chunk_count} chunk(s).")
+        logger.info("%s | created %d chunk(s)", filename, chunk_count)
 
         missing = check_credentials()
         if missing:
+            stage("Saving document")
             existing, _ = load_chunks()
             existing = existing or []
             merged = [c for c in existing if c["source"] != filename] + new_chunks
@@ -699,24 +806,21 @@ def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
                 indexing_status="bm25_only",
                 error_reason=f"Missing credentials: {', '.join(missing)}",
             )
-            log(f"⚠️ Offline Mode: Missing {', '.join(missing)}.")
-            log(f"💾 Saved {chunk_count} chunks to disk (BM25 keyword search active).")
-            log("ℹ️ Embeddings were not regenerated; run the upload again with credentials to sync Qdrant.")
+            logger.warning(
+                "%s | saved %d chunks in BM25-only mode (missing: %s)",
+                filename,
+                chunk_count,
+                ", ".join(missing),
+            )
             return new_chunks, None
 
-        log("🧠 Generating 768-dim embeddings with Gemini...")
-        prog = status_placeholder.progress(0.0, text="Embedding…")
+        stage("Generating embeddings")
+        embedded = embed_chunks(new_chunks)
+        logger.info("%s | embedded %d chunk(s)", filename, len(embedded))
 
-        def on_progress(frac):
-            prog.progress(frac, text=f"Embedding… {int(frac * 100)}%")
-
-        embedded = embed_chunks(new_chunks, on_progress)
-        prog.empty()
-        log(f"✅ Embedded {len(embedded)} chunk(s).")
-
-        log("☁️ Uploading vectors to Qdrant Cloud...")
+        stage("Saving document")
         uploaded = upload_to_qdrant(embedded)
-        log(f"✅ Stored {uploaded} points in Qdrant.")
+        logger.info("%s | stored %d point(s) in Qdrant", filename, uploaded)
 
         # A same-name upload may have left extra points from the older version.
         from qdrant_store import prune_source_except
@@ -725,13 +829,12 @@ def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
         # Keep semantic_index.json in step with chunks.json (same source set).
         from semantic_search import replace_source_embeddings
         replace_source_embeddings(filename, embedded)
-        log("✅ semantic_index.json updated.")
 
         existing, _ = load_chunks()
         existing = existing or []
         merged = [c for c in existing if c["source"] != filename] + new_chunks
         save_chunks(merged)
-        log(f"💾 chunks.json updated -> {len(merged)} total chunks.")
+        logger.info("%s | chunks.json now has %d chunk(s)", filename, len(merged))
 
         upsert_document(
             filename,
@@ -741,10 +844,14 @@ def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
             indexing_status="ready",
             error_reason=None,
         )
+        logger.info(
+            "%s | ready (pages=%d chunks=%d)", filename, page_count, chunk_count
+        )
         return new_chunks, None
 
     except Exception as exc:
         err_str = f"{type(exc).__name__}: {exc}"
+        logger.exception("%s | pipeline failed", filename)
         try:
             upsert_document(
                 filename,
@@ -755,8 +862,121 @@ def run_pdf_pipeline(pdf_bytes: bytes, filename: str, status_placeholder):
                 error_reason=err_str[:300],
             )
         except Exception:
-            pass
+            logger.exception("%s | could not record failure in SQLite", filename)
         return None, err_str
+
+
+def _upload_key(filename):
+    """Stable short key for upload-related widgets."""
+    return hashlib.sha1(filename.encode("utf-8")).hexdigest()[:10]
+
+
+def process_upload_batch(uploads, status_slot):
+    """Process PDFs one at a time with a single compact, indeterminate status.
+
+    ``uploads`` is a list of ``(filename, pdf_bytes, file_hash)``. Technical
+    details are written to the upload log; the UI only shows the filename and
+    the current stage. Returns ``(successes, failures)`` filename lists.
+    """
+    successes = []
+    failures = []
+    total = len(uploads)
+
+    for index, (filename, pdf_bytes, file_hash) in enumerate(uploads, start=1):
+        st.session_state.doc_status[filename] = "Processing"
+        prefix = (
+            f"{filename} · "
+            if total == 1
+            else f"{index} of {total} · {filename} · "
+        )
+
+        with status_slot.container():
+            status = st.status(
+                f"{prefix}Reading PDF",
+                type="compact",
+                expanded=False,
+            )
+
+        def on_stage(label, _status=status, _prefix=prefix):
+            _status.update(label=f"{_prefix}{label}", state="running")
+
+        new_chunks, err = run_pdf_pipeline(
+            pdf_bytes, filename, on_stage=on_stage
+        )
+
+        if err:
+            short_error = friendly_upload_error(err)
+            st.session_state.doc_status[filename] = "Failed"
+            st.session_state.upload_failures[filename] = {
+                "data": pdf_bytes,
+                "hash": file_hash,
+                "error": short_error,
+            }
+            failures.append(filename)
+            status.update(label=f"{prefix}Could not process", state="error")
+            get_upload_logger().error("%s | %s", filename, err)
+        else:
+            doc_row = get_document_by_filename(filename)
+            status_label = format_status_label(
+                doc_row.get("indexing_status") if doc_row else "ready"
+            )
+            st.session_state.doc_status[filename] = status_label
+            st.session_state.uploaded_docs[filename] = {
+                "hash": file_hash,
+                "chunk_count": len(new_chunks),
+            }
+            st.session_state.upload_failures.pop(filename, None)
+            successes.append(filename)
+            done_label = (
+                "Document ready"
+                if status_label == "Ready"
+                else "Saved · keyword search only"
+            )
+            status.update(label=f"{prefix}{done_label}", state="complete")
+            st.toast(
+                f"{filename} · {done_label}",
+                icon=":material/check_circle:",
+            )
+
+    status_slot.empty()
+    return successes, failures
+
+
+def render_upload_failures():
+    """Show compact retryable errors for PDFs that failed to index."""
+    failures = st.session_state.get("upload_failures") or {}
+    if not failures:
+        return
+
+    for filename, entry in list(failures.items()):
+        key = _upload_key(filename)
+        with st.container(border=True, key=f"upload_failure_{key}"):
+            st.error(
+                f"**{html.escape(filename)}** — {html.escape(entry['error'])}",
+                icon=":material/error:",
+            )
+            retry_col, dismiss_col = st.columns(2)
+            if retry_col.button(
+                "Retry",
+                key=f"retry_upload_{key}",
+                type="secondary",
+                icon=":material/refresh:",
+                width="stretch",
+            ):
+                retry_slot = st.empty()
+                process_upload_batch(
+                    [(filename, entry["data"], entry["hash"])],
+                    retry_slot,
+                )
+                st.rerun()
+            if dismiss_col.button(
+                "Dismiss",
+                key=f"dismiss_upload_{key}",
+                type="tertiary",
+                width="stretch",
+            ):
+                st.session_state.upload_failures.pop(filename, None)
+                st.rerun()
 
 
 def process_question(question, chunks, top_k, active_doc=None):
@@ -1036,6 +1256,13 @@ button[data-testid="stExpandSidebarButton"] svg {
     color: #F8FAFC !important;
 }
 
+/* Long filenames wrap inside sidebar buttons instead of overflowing. */
+[data-testid="stSidebar"] .st-key-sidebar_docs button p {
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.35 !important;
+}
+
 /* ---- Page header bar ----------------------------------------------------- */
 .dm-header {
     background: #131B2E;
@@ -1121,6 +1348,42 @@ button[data-testid="stExpandSidebarButton"] svg {
     font-weight: 700 !important;
     color: #F8FAFC !important;
     margin-bottom: 5px !important;
+}
+
+/* ---- Compact prompt-ideas popover ---------------------------------------- */
+.st-key-prompt_ideas_row {
+    margin: 2px 0 -8px 0;
+}
+
+.st-key-prompt_ideas_row button {
+    min-height: 30px !important;
+    padding: 2px 10px !important;
+    font-size: 12px !important;
+    border-radius: 999px !important;
+}
+
+/* Buttons inside the popover body: full width, left aligned with icons. */
+div[data-testid="stPopoverBody"] button,
+div[data-testid="stPopoverBody"] [data-testid="stBaseButton-tertiary"] {
+    justify-content: flex-start !important;
+    text-align: left !important;
+    min-height: 34px !important;
+    padding: 4px 10px !important;
+}
+
+div[data-testid="stPopoverBody"] button > div,
+div[data-testid="stPopoverBody"] [data-testid="stBaseButton-tertiary"] > div,
+div[data-testid="stPopoverBody"] [data-testid="stMarkdownContainer"] {
+    justify-content: flex-start !important;
+    text-align: left !important;
+    width: 100% !important;
+}
+
+div[data-testid="stPopoverBody"] button p,
+div[data-testid="stPopoverBody"] [data-testid="stBaseButton-tertiary"] p {
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    color: #E2E8F0 !important;
 }
 
 /* ---- Focused document pill ----------------------------------------------- */
@@ -1282,6 +1545,18 @@ st.html(STYLES)
 # 6. SIDEBAR
 # -----------------------------------------------------------------------------
 
+def order_documents_by_recent(docs):
+    """Order document names by SQLite updated_at (newest first), then name."""
+    rows = list_documents_db()
+    updated = {
+        row["original_filename"]: (row.get("updated_at") or "")
+        for row in rows
+    }
+    ordered = sorted(docs, key=str.casefold)
+    ordered.sort(key=lambda name: updated.get(name, ""), reverse=True)
+    return ordered
+
+
 def render_sidebar():
     """Branding, new chat, navigation, document list, settings."""
     with st.sidebar:
@@ -1325,15 +1600,31 @@ def render_sidebar():
             st.session_state.current_page = "Chat History"
             st.rerun()
 
-        # --- Document list ---
+        # --- Document list (three most recent, with See all) ---
         unique_docs, chunks = list_documents()
         st.html('<div class="dm-label">Your documents</div>')
 
         if unique_docs:
+            ordered_docs = order_documents_by_recent(unique_docs)
+            expanded = st.session_state.sidebar_show_all_docs
+            visible_docs = (
+                ordered_docs
+                if expanded
+                else ordered_docs[:SIDEBAR_DOC_LIMIT]
+            )
+
+            active_doc = st.session_state.active_doc
+            if active_doc in ordered_docs and active_doc not in visible_docs:
+                visible_docs = visible_docs + [active_doc]
+
             with st.container(key="sidebar_docs"):
-                for index, doc in enumerate(unique_docs):
-                    is_active = st.session_state.active_doc == doc
-                    key = "side_doc_active" if is_active else f"side_doc_{index}"
+                for doc in visible_docs:
+                    is_active = active_doc == doc
+                    key = (
+                        "side_doc_active"
+                        if is_active
+                        else f"side_doc_{_upload_key(doc)}"
+                    )
                     if st.button(
                         doc,
                         key=key,
@@ -1342,6 +1633,28 @@ def render_sidebar():
                         width="stretch",
                     ):
                         focus_document(doc)
+
+            hidden_count = len(ordered_docs) - len(visible_docs)
+            if hidden_count > 0:
+                if st.button(
+                    "See all",
+                    key="sidebar_see_all",
+                    type="tertiary",
+                    icon=":material/expand_more:",
+                    width="stretch",
+                ):
+                    st.session_state.sidebar_show_all_docs = True
+                    st.rerun()
+            elif expanded and len(ordered_docs) > SIDEBAR_DOC_LIMIT:
+                if st.button(
+                    "Show less",
+                    key="sidebar_show_less",
+                    type="tertiary",
+                    icon=":material/expand_less:",
+                    width="stretch",
+                ):
+                    st.session_state.sidebar_show_all_docs = False
+                    st.rerun()
         else:
             st.caption("No PDFs yet.")
 
@@ -1405,6 +1718,34 @@ def render_messages():
                     sources=msg.get("sources"),
                     note=msg.get("note"),
                 )
+
+
+def render_prompt_ideas():
+    """Compact lightbulb popover with the four suggested prompts."""
+    with st.container(
+        horizontal=True,
+        horizontal_alignment="right",
+        key="prompt_ideas_row",
+    ):
+        with st.popover(
+            "Ideas",
+            icon=":material/lightbulb:",
+            type="tertiary",
+            help="Show suggested prompts",
+            width="content",
+        ):
+            st.caption("Try one of these")
+            for title, desc, suggestion_prompt, icon in CHAT_SUGGESTIONS:
+                if st.button(
+                    title,
+                    key=f"idea_{_upload_key(title)}",
+                    type="tertiary",
+                    icon=icon,
+                    help=desc,
+                    width="stretch",
+                ):
+                    st.session_state.quick_prompt = suggestion_prompt
+                    st.rerun()
 
 
 # -----------------------------------------------------------------------------
@@ -1476,53 +1817,64 @@ def render_chat_page():
         if active_doc else all_chunks
     )
 
-    # ---- Empty state: hero + suggestion cards ----
-    if not st.session_state.messages:
-        st.html(
-            """
-            <div class="dm-hero">
-                <h1>Ask anything about your PDFs</h1>
-                <p>Upload documents and get grounded AI answers.</p>
-            </div>
-            """
-        )
+    # ---- Welcome: only for a genuinely empty, idle chat ----
+    hero_slot = st.empty()
+    welcome_slot = st.empty()
+    pending_prompt = bool(st.session_state.get("quick_prompt"))
+    show_welcome = (
+        not st.session_state.messages
+        and not st.session_state.upload_in_progress
+        and not pending_prompt
+        and not st.session_state.get("upload_failures")
+    )
 
-        if not retrieval_chunks:
+    if show_welcome:
+        with hero_slot:
             st.html(
                 """
-                <div class="dm-empty">
-                    <span class="ico">&#128196;</span>
-                    <div class="ttl">No documents indexed yet</div>
-                    <p>Add a PDF from the Documents page to start asking questions.</p>
+                <div class="dm-hero">
+                    <h1>Ask anything about your PDFs</h1>
+                    <p>Upload documents and get grounded AI answers.</p>
                 </div>
                 """
             )
-        else:
-            suggestions = [
-                ("Summarize document", "Get the main points", "Give me a summary of the key points in the uploaded documents."),
-                ("Compare PDFs", "Find similarities", "Compare information across the uploaded documents."),
-                ("Find information", "Search for a specific detail", "Find specific information mentioned in the documents."),
-                ("Key takeaways", "The most important points", "What are the most important takeaways from these documents?"),
-            ]
 
-            with st.container(key="suggestions_grid"):
-                for row_start in range(0, len(suggestions), 2):
-                    cols = st.columns(2)
-                    for col, (title, desc, prompt) in zip(cols, suggestions[row_start:row_start + 2]):
-                        with col:
-                            if st.button(
-                                f"**{title}**\n\n{desc}",
-                                key=f"sugg_{title.lower().replace(' ', '_')}",
-                                type="tertiary",
-                                width="stretch",
-                            ):
-                                st.session_state.quick_prompt = prompt
-                                st.rerun()
+        with welcome_slot:
+            if not retrieval_chunks:
+                st.html(
+                    """
+                    <div class="dm-empty">
+                        <span class="ico">&#128196;</span>
+                        <div class="ttl">No documents indexed yet</div>
+                        <p>Add a PDF from the Documents page to start asking questions.</p>
+                    </div>
+                    """
+                )
+            else:
+                with st.container(key="suggestions_grid"):
+                    for row_start in range(0, len(CHAT_SUGGESTIONS), 2):
+                        cols = st.columns(2)
+                        for col, (title, desc, suggestion_prompt, _icon) in zip(
+                            cols, CHAT_SUGGESTIONS[row_start:row_start + 2]
+                        ):
+                            with col:
+                                if st.button(
+                                    f"**{title}**\n\n{desc}",
+                                    key=f"sugg_{title.lower().replace(' ', '_')}",
+                                    type="tertiary",
+                                    width="stretch",
+                                ):
+                                    st.session_state.quick_prompt = suggestion_prompt
+                                    st.rerun()
 
     # ---- Conversation ----
     render_messages()
 
-    st.html('<div class="dm-footnote">Answers grounded in your documents</div>')
+    if not st.session_state.messages:
+        st.html('<div class="dm-footnote">Answers grounded in your documents</div>')
+
+    render_upload_failures()
+    render_prompt_ideas()
 
     chat_value = st.chat_input(
         "Ask your question...",
@@ -1545,65 +1897,62 @@ def render_chat_page():
     if not prompt and not uploaded_pdfs:
         return
 
-    user_content = prompt if prompt else "📄 " + ", ".join(f.name for f in uploaded_pdfs)
-    st.session_state.messages.append({"role": "user", "content": user_content})
-    with st.chat_message("user"):
-        st.markdown(user_content)
+    # A deliberate submission hides the welcome content right away, before any
+    # slow PDF work starts, so it never flashes during processing.
+    hero_slot.empty()
+    welcome_slot.empty()
+
+    if prompt:
+        user_content = prompt
+        if uploaded_pdfs:
+            user_content += "\n\n📎 " + ", ".join(f.name for f in uploaded_pdfs)
+        st.session_state.messages.append({"role": "user", "content": user_content})
+        with st.chat_message("user"):
+            st.markdown(user_content)
 
     # ---- Index any PDFs attached directly in the chat input ----
-    ingest_notes = []
     successfully_added = []
     if uploaded_pdfs:
-        status_area = st.empty()
-        for pdf in uploaded_pdfs:
-            fname = pdf.name
-            pdf_bytes = pdf.getvalue()
-            file_hash = file_sha256(pdf_bytes)
-
+        st.session_state.upload_in_progress = True
+        progress_slot = st.empty()
+        try:
+            uploads = []
             existing_docs, existing_chunks = list_documents()
-            stored_hash = indexed_file_hash(fname, existing_chunks)
-            already_indexed = fname in existing_docs and stored_hash == file_hash
-            if already_indexed:
-                successfully_added.append(fname)
-                ingest_notes.append(f"**{fname}** is already indexed.")
-                continue
+            for pdf in uploaded_pdfs:
+                fname = pdf.name
+                pdf_bytes = pdf.getvalue()
+                file_hash = file_sha256(pdf_bytes)
+                stored_hash = indexed_file_hash(fname, existing_chunks)
 
-            st.session_state.doc_status[fname] = "Processing"
-            new_chunks, err = run_pdf_pipeline(pdf_bytes, fname, status_area)
-            if err:
-                st.session_state.doc_status[fname] = "Failed"
-                ingest_notes.append(f"⚠️ **{fname}** could not be added: {err}")
+                if fname in existing_docs and stored_hash == file_hash:
+                    successfully_added.append(fname)
+                    st.toast(
+                        f"{fname} is already indexed",
+                        icon=":material/info:",
+                    )
+                    continue
+
+                uploads.append((fname, pdf_bytes, file_hash))
+
+            if uploads:
+                added, _failed = process_upload_batch(uploads, progress_slot)
+                successfully_added.extend(added)
             else:
-                doc_row = get_document_by_filename(fname)
-                status_lbl = format_status_label(
-                    doc_row.get("indexing_status") if doc_row else "ready"
-                )
-                st.session_state.doc_status[fname] = status_lbl
-                st.session_state.uploaded_docs[fname] = {
-                    "hash": file_hash,
-                    "chunk_count": len(new_chunks),
-                }
-                successfully_added.append(fname)
-                ingest_notes.append(
-                    f"✅ **{fname}** added · {len(new_chunks)} chunks indexed ({status_lbl})."
-                )
-        status_area.empty()
+                progress_slot.empty()
 
-        # If PDFs were attached directly in chat, make sure the active scope includes them.
-        if len(successfully_added) == 1 and st.session_state.active_doc != successfully_added[0]:
-            st.session_state.active_doc = successfully_added[0]
-            set_app_state("active_doc", successfully_added[0])
-        elif len(successfully_added) > 1 and st.session_state.active_doc not in successfully_added:
-            st.session_state.active_doc = None
-            set_app_state("active_doc", None)
+            # Keep the chat scope aligned with what was just added.
+            if len(successfully_added) == 1 and st.session_state.active_doc != successfully_added[0]:
+                st.session_state.active_doc = successfully_added[0]
+                set_app_state("active_doc", successfully_added[0])
+            elif len(successfully_added) > 1 and st.session_state.active_doc not in successfully_added:
+                st.session_state.active_doc = None
+                set_app_state("active_doc", None)
+        finally:
+            st.session_state.upload_in_progress = False
 
-    # A PDF can be sent on its own; confirm it without asking a question.
+    # A PDF can be sent on its own. On success the chat stays empty, so the
+    # welcome screen can return; failures remain as a compact retry panel.
     if not prompt:
-        answer = "\n\n".join(ingest_notes) + "\n\nAsk me anything about your documents."
-        st.session_state.messages.append({"role": "assistant", "content": answer})
-        with st.chat_message("assistant"):
-            st.markdown(answer)
-        save_conversation()
         st.rerun()
 
     chunks_for_query, chunk_error = load_chunks()
@@ -1675,8 +2024,6 @@ def render_chat_page():
                     f"⚠️ Unexpected error: {type(exc).__name__}: {exc}", None, None
                 )
 
-        if ingest_notes:
-            answer = "\n\n".join(ingest_notes) + "\n\n" + answer
         st.markdown(answer)
         render_assistant_actions(answer, sources=sources, note=retrieval_note)
 
@@ -1749,42 +2096,26 @@ def render_documents_page():
                 type="primary",
                 icon=":material/play_arrow:",
             ):
-                status_area = st.empty()
-                any_success = False
-                for fname, pdf_bytes, file_hash, is_replacement in pending_uploads:
-                    st.session_state.doc_status[fname] = "Processing"
-                    new_chunks, err = run_pdf_pipeline(pdf_bytes, fname, status_area)
-                    if err:
-                        st.session_state.doc_status[fname] = "Failed"
-                        st.error(f"Pipeline error ({fname}): {err}", title="Processing failed")
-                    else:
-                        any_success = True
-                        doc_row = get_document_by_filename(fname)
-                        status_lbl = format_status_label(
-                            doc_row.get("indexing_status") if doc_row else "ready"
-                        )
-                        st.session_state.doc_status[fname] = status_lbl
-                        st.session_state.uploaded_docs[fname] = {
-                            "hash": file_hash,
-                            "chunk_count": len(new_chunks),
-                        }
-                        if not check_credentials():
-                            st.session_state.service_health["gemini"] = {
-                                "ok": True,
-                                "detail": "Embeddings verified during upload",
-                            }
-                            st.session_state.service_health["qdrant"] = {
-                                "ok": True,
-                                "detail": "Vectors stored in Qdrant Cloud",
-                            }
-                        st.success(
-                            f"{fname} is {status_lbl.lower()}."
-                            if not is_replacement
-                            else f"{fname} was replaced with the new version ({status_lbl.lower()}).",
-                            title="Document replaced" if is_replacement else "Document added",
-                        )
-                if any_success:
-                    st.rerun()
+                status_slot = st.empty()
+                successes, _failures = process_upload_batch(
+                    [
+                        (fname, pdf_bytes, file_hash)
+                        for fname, pdf_bytes, file_hash, _is_replacement in pending_uploads
+                    ],
+                    status_slot,
+                )
+                if successes and not check_credentials():
+                    st.session_state.service_health["gemini"] = {
+                        "ok": True,
+                        "detail": "Embeddings verified during upload",
+                    }
+                    st.session_state.service_health["qdrant"] = {
+                        "ok": True,
+                        "detail": "Vectors stored in Qdrant Cloud",
+                    }
+                st.rerun()
+
+    render_upload_failures()
 
     unique_docs, chunks = list_documents()
     db_docs = {d["original_filename"]: d for d in list_documents_db()}
@@ -1964,7 +2295,7 @@ def render_settings_page():
     with st.container(border=True):
         st.markdown("**Retrieval depth**")
         top_k = st.slider(
-            "Chunks retrieved per question",
+            "Text passages used per answer",
             min_value=1,
             max_value=5,
             value=st.session_state.top_k,
@@ -1973,7 +2304,8 @@ def render_settings_page():
         st.session_state.top_k = top_k
         set_app_state("top_k", str(top_k))
         st.caption(
-            f"Retrieves {top_k} chunk(s) per question using BM25 + Qdrant + RRF."
+            "Choose how many relevant text passages the AI uses to answer your "
+            "question. Recommended: 3."
         )
 
     creds = credential_status()
@@ -1992,46 +2324,54 @@ def render_settings_page():
             st.session_state.service_health = health
 
     status_items = [
-        ("Gemini API", "gemini", creds["GEMINI_API_KEY"], "Embeddings and answer generation"),
+        ("Gemini AI", "gemini", creds["GEMINI_API_KEY"], "Embeddings and answer generation"),
         (
-            "Qdrant Cloud",
+            "Qdrant Database",
             "qdrant",
             creds["QDRANT_URL"] and creds["QDRANT_API_KEY"],
             "Vector storage and search",
         ),
     ]
 
+    detail_rows = []
     for name, service_key, configured, desc in status_items:
         svc_state = health.get(service_key)
         if not configured:
             badge_cls = "status-badge status-disconnected"
-            badge_text = "Not configured"
-            detail = desc
+            badge_text = "Unavailable"
+            detail = "Not configured. Add the required credentials to your .env file."
         elif svc_state is None:
             badge_cls = "status-badge status-pending"
-            badge_text = "Configured (unverified)"
-            detail = f"{desc} — click Verify live connections to test"
+            badge_text = "Not checked"
+            detail = f"{desc} — click Verify live connections to test."
         elif svc_state.get("ok"):
             badge_cls = "status-badge status-connected"
             badge_text = "Connected"
             detail = svc_state.get("detail") or desc
         else:
             badge_cls = "status-badge status-disconnected"
-            badge_text = "Connection error"
+            badge_text = "Unavailable"
             detail = svc_state.get("detail") or desc
 
+        detail_rows.append((name, detail))
         st.html(
             f"""
             <div style="display:flex; justify-content:space-between; align-items:center;
                         padding:12px 4px; border-bottom:1px solid #1E283F;">
-                <div>
-                    <div style="font-weight:600; color:#F8FAFC; font-size:13px;">{name}</div>
-                    <div style="font-size:11.5px; color:#94A3B8;">{html.escape(str(detail))}</div>
-                </div>
+                <div style="font-weight:600; color:#F8FAFC; font-size:13px;">{name}</div>
                 <span class="{badge_cls}">{badge_text}</span>
             </div>
             """
         )
+
+    with st.expander("Connection details", icon=":material/info:"):
+        for name, detail in detail_rows:
+            st.markdown(f"**{name}**")
+            st.caption(detail)
+        model_name = os.getenv("GEMINI_GENERATION_MODEL") or "gemini-3.5-flash-lite"
+        collection = os.getenv("QDRANT_COLLECTION", "docmind_chunks_768_v1")
+        st.caption(f"Gemini model: {model_name} · Embeddings: 768-dimensional")
+        st.caption(f"Qdrant collection: {collection}")
 
     if not all(creds.values()):
         st.caption(

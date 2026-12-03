@@ -55,6 +55,9 @@ docs/DEMO_AND_PORTFOLIO.md
 htmlcov/
 .pytest_cache/
 
+# ── Runtime logs ─────────────────────────────────
+data/logs/
+
 # ── Build / dist ─────────────────────────────────
 *.egg-info/
 dist/

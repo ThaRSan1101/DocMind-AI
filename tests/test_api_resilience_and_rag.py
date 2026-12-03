@@ -247,7 +247,9 @@ class UIServiceHealthAndClearChatTests(unittest.TestCase):
                     break
 
             html_blob = "\n".join(h.value for h in at.html)
-            self.assertIn("Configured (unverified)", html_blob)
+            # Credentials alone never look healthy: unverified services read
+            # "Not checked" until a live probe succeeds.
+            self.assertIn("Not checked", html_blob)
             self.assertNotIn(">Connected<", html_blob)
 
             with patch("semantic_search.get_embedding", return_value=[0.1] * 768), \
@@ -256,9 +258,11 @@ class UIServiceHealthAndClearChatTests(unittest.TestCase):
                 at.button(key="verify_connections_btn").click().run()
 
             html_after = "\n".join(h.value for h in at.html)
+            details_after = "\n".join(c.value for c in at.caption)
             self.assertIn("Connected", html_after)
-            self.assertIn("Connection error", html_after)
-            self.assertIn("HTTP 403 forbidden", html_after)
+            self.assertIn("Unavailable", html_after)
+            # Technical reason lives in the optional details area, not the row.
+            self.assertIn("HTTP 403 forbidden", details_after)
 
     def test_clear_chat_button_clears_messages(self):
         mock_env = {
